@@ -1587,6 +1587,7 @@ fn inaccessible_optional_inventory_warns_without_corrupting_json() {
     );
     assert!(warnings.contains("nested\\nfolder"), "{warnings}");
     assert!(!warnings.contains("nested\nfolder"));
+    assert!(warnings.contains("Permission denied"), "{warnings}");
 }
 
 #[test]

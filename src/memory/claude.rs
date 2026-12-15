@@ -11,6 +11,7 @@ use super::{
 };
 use crate::claude_json::{self, ClaudeJson};
 use crate::git;
+use crate::output;
 use crate::paths::{self, Env, ProjectPaths};
 use crate::safe_io;
 use crate::show;
@@ -903,9 +904,10 @@ fn collect_rules_with_limit(
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                inventory
-                    .warnings
-                    .push(Warning::new("claude-rule-inaccessible", error.to_string()));
+                inventory.warnings.push(Warning::new(
+                    "claude-rule-inaccessible",
+                    output::walk_error(&error),
+                ));
                 continue;
             }
         };
@@ -1215,7 +1217,7 @@ fn collect_memory_dir(
             Ok(_) => {}
             Err(error) => inventory.warnings.push(Warning::at(
                 "claude-memory-source-inaccessible",
-                error.to_string(),
+                output::walk_error(&error),
                 directory.to_path_buf(),
             )),
         }

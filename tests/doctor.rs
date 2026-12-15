@@ -1399,6 +1399,9 @@ fn inaccessible_optional_inventory_is_reported_as_a_finding() {
             .any(|finding| {
                 finding["id"] == "config-path-inaccessible"
                     && finding["location"]["file"] == blocked.display().to_string()
+                    && finding["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("Permission denied"))
             })
     );
 }

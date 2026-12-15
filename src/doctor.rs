@@ -1186,7 +1186,7 @@ fn check_dead_skill_command_agent_refs(
                     push_inaccessible(
                         out,
                         error.path().unwrap_or(&dir).to_path_buf(),
-                        error.to_string(),
+                        output::walk_error(&error),
                     );
                     continue;
                 }

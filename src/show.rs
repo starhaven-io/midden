@@ -9,6 +9,7 @@ use walkdir::WalkDir;
 
 use crate::claude_json;
 use crate::memory::{self, LoadState, SourceKind};
+use crate::output;
 use crate::paths::{Env, ProjectPaths, managed_mcp_path, managed_settings_files, serialize_path};
 use crate::safe_io;
 use crate::secrets;
@@ -664,7 +665,11 @@ fn collect_files(roots: &[PathBuf], show_secrets: bool) -> Vec<LocatedFile> {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    warn_source(error.path().unwrap_or(root), &error, show_secrets);
+                    warn_source(
+                        error.path().unwrap_or(root),
+                        output::walk_error(&error),
+                        show_secrets,
+                    );
                     continue;
                 }
             };
