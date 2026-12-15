@@ -22,6 +22,25 @@ pub fn human_bytes(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// walkdir 3's `Display` omits the underlying I/O error, so build the text
+/// from the error's fields instead. The wording matches walkdir 2's.
+pub fn walk_error(error: &walkdir::Error) -> String {
+    if let (Some(child), Some(ancestor)) = (error.path(), error.loop_ancestor()) {
+        return format!(
+            "File system loop found: {} points to an ancestor {}",
+            child.display(),
+            ancestor.display()
+        );
+    }
+    match (error.path(), error.io_error()) {
+        (Some(path), Some(cause)) => {
+            format!("IO error for operation on {}: {cause}", path.display())
+        }
+        (None, Some(cause)) => cause.to_string(),
+        _ => error.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

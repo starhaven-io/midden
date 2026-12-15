@@ -1323,6 +1323,70 @@ fn external_claude_rule_symlinks_are_traversed() {
     assert!(linked_source["bytes"].as_u64().is_some());
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_walk_warnings_keep_the_io_cause() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fx.write_config(json!({}), json!({}));
+    write_json(
+        fx.claude_home.join("settings.json"),
+        json!({ "autoMemoryEnabled": true }),
+    );
+    let rules = fx.root.path().join(".claude/rules");
+    let locked_rules = rules.join("locked");
+    std::fs::create_dir_all(&locked_rules).unwrap();
+    std::os::unix::fs::symlink(&rules, rules.join("loop")).unwrap();
+    fx.write_transcript("target", &fx.root.path().display().to_string());
+    let memory = fx.transcript_project_dir("target").join("memory");
+    write(memory.join("MEMORY.md"), "index\n");
+    let locked_memory = memory.join("locked");
+    std::fs::create_dir_all(&locked_memory).unwrap();
+    for locked in [&locked_rules, &locked_memory] {
+        std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    let out = fx
+        .cmd()
+        .arg("--json")
+        .arg("memory")
+        .arg("show")
+        .arg(fx.root.path())
+        .arg("--provider")
+        .arg("claude")
+        .output()
+        .unwrap();
+    for locked in [&locked_rules, &locked_memory] {
+        std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    assert!(out.status.success());
+    let inventory: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings = provider(&inventory, "claude")["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|warning| Some((warning["code"].as_str()?, warning["message"].as_str()?)))
+        .collect::<Vec<_>>();
+    let has = |code: &str, text: &str| {
+        warnings
+            .iter()
+            .any(|(c, message)| *c == code && message.contains(text))
+    };
+    assert!(
+        has("claude-rule-inaccessible", "Permission denied"),
+        "{warnings:?}"
+    );
+    assert!(
+        has("claude-rule-inaccessible", "File system loop found"),
+        "{warnings:?}"
+    );
+    assert!(
+        has("claude-memory-source-inaccessible", "Permission denied"),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn all_includes_unassociated_claude_memory_without_decoding_slugs() {
     let fx = Fixture::new();

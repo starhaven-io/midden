@@ -56,7 +56,7 @@ Never drop the `#<fleet-release>` tag or point the reference at a branch: an unp
 - `git.rs` — tracked/ignored checks and repository/common-directory identities via Git; unresolved queries return `None`.
 - `memory/` — provider-neutral inventory and provider-specific discovery.
 - `safe_io.rs` — bounded regular-file reads.
-- `output.rs` / `terminal.rs` — size formatting and safe terminal presentation.
+- `output.rs` / `terminal.rs` — size and walk-error formatting and safe terminal presentation.
 
 Tests: command integration tests in `tests/`, shared fixtures in `tests/common/mod.rs`, unit modules in `src/`, and release/CI contract tests in `scripts/tests/`. Preserve paired Codex/Claude fixtures and exercise commands through their public CLI when checking output behavior.
 
