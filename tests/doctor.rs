@@ -384,7 +384,7 @@ fn numeric_settings_and_non_secret_argv_are_not_flagged_as_credentials() {
         .output()
         .unwrap();
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let secret_findings = report["findings"]
+    let flagged_ids = report["findings"]
         .as_array()
         .unwrap()
         .iter()
@@ -392,10 +392,7 @@ fn numeric_settings_and_non_secret_argv_are_not_flagged_as_credentials() {
         .filter(|id| id.starts_with("secret-"))
         .collect::<Vec<_>>();
 
-    assert!(
-        secret_findings.is_empty(),
-        "false positives: {secret_findings:?}"
-    );
+    assert!(flagged_ids.is_empty(), "false positives: {flagged_ids:?}");
 }
 
 #[test]
