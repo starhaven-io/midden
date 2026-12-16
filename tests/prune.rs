@@ -247,15 +247,15 @@ fn apply_preserves_top_level_key_order() {
         raw.find(needle)
             .unwrap_or_else(|| panic!("missing {needle} in:\n{raw}"))
     };
-    let (mcp, oauth, starts, projects) = (
+    let (mcp, login, starts, projects) = (
         pos("\"mcpServers\""),
         pos("\"oauthAccount\""),
         pos("\"numStartups\""),
         pos("\"projects\""),
     );
     assert!(
-        mcp < oauth && oauth < starts && starts < projects,
-        "top-level key order not preserved (mcp={mcp} oauth={oauth} starts={starts} projects={projects}):\n{raw}"
+        mcp < login && login < starts && starts < projects,
+        "top-level key order not preserved (mcp={mcp} login={login} starts={starts} projects={projects}):\n{raw}"
     );
 }
 
