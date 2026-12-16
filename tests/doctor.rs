@@ -1533,13 +1533,13 @@ fn flags_password_names_and_command_arguments_in_committed_settings() {
         !flagged.contains(&"hooks.PreToolUse[0].hooks[1].command"),
         "a shell reference is not a committed secret: {flagged:?}"
     );
-    for secret in [
+    for planted in [
         "hunter2-plain",
         "correct-horse",
         "tok_plain_status",
         "S3cretPass",
     ] {
-        assert!(!stdout.contains(secret), "{secret} leaked:\n{stdout}");
+        assert!(!stdout.contains(planted), "{planted} leaked:\n{stdout}");
     }
 }
 
