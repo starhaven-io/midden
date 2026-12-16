@@ -1652,13 +1652,13 @@ fn show_masks_password_names_and_command_arguments() {
             String::from_utf8_lossy(&out.stderr)
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
-        for secret in [
+        for planted in [
             "hunter2-plain",
             "correct-horse",
             "tok_plain_status",
             "S3cretPass",
         ] {
-            assert!(!stdout.contains(secret), "{secret} leaked:\n{stdout}");
+            assert!(!stdout.contains(planted), "{planted} leaked:\n{stdout}");
         }
     }
 }
