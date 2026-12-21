@@ -130,6 +130,7 @@ impl Fixture {
             .env("HOME", self.home.path())
             .env("XDG_CONFIG_HOME", self.home.path().join(".config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .arg("--color")
             .arg(color)
             .arg("--config")
