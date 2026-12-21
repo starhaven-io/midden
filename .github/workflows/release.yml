@@ -137,6 +137,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # After the upload, so test code and dev-dependencies cannot affect the
+      # shipped binary. A failure still blocks the release job.
+      - name: Test
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo test --locked --target "${TARGET}"
+
   attest-linux:
     name: Attest Linux artifacts
     needs: [prepare, build-linux]
@@ -206,6 +213,10 @@ jobs:
           path: unsigned-macos/
           if-no-files-found: error
           retention-days: 1
+
+      # After the upload, for the same reason as the Linux builds.
+      - name: Test
+        run: cargo test --locked --target aarch64-apple-darwin
 
   sign-macos:
     name: Sign and notarize (aarch64-apple-darwin)
