@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::backup;
 use crate::claude_json::{self, ClaudeJson};
 use crate::orphans;
 use crate::output;
@@ -475,6 +474,14 @@ fn print_cleanup_note(dir: &transcripts::DirReport) {
 }
 
 fn apply_prune_and_transcripts(env: &Env, opts: &Options) -> Result<CombinedApply> {
+    apply_prune_and_transcripts_with(env, opts, || claude_activity(env))
+}
+
+fn apply_prune_and_transcripts_with(
+    env: &Env,
+    opts: &Options,
+    scan: impl FnOnce() -> ClaudeActivity,
+) -> Result<CombinedApply> {
     let mut transcript_report = transcripts::discover(&env.claude_home, false)?;
     // Unselected directories still indicate which machine owns this state,
     // even when the only selected removal is in the config.
@@ -483,18 +490,23 @@ fn apply_prune_and_transcripts(env: &Env, opts: &Options) -> Result<CombinedAppl
         transcript_report.retain_worktrees();
     }
     let transcript_removing = transcript_report.dead_count();
-    let mut config = ClaudeJson::load(&env.claude_json)?;
+    let config = ClaudeJson::load(&env.claude_json)?;
     let drop = checked_project_drop(&config, opts, transcript_removing > 0)?;
-    if !drop.is_empty() || transcript_removing > 0 {
-        host_check?;
-        ensure_claude_not_running(
-            env,
-            opts,
-            running_claude_live_state(env, drop.len(), transcript_removing),
-        )?;
+    if drop.is_empty() && transcript_removing == 0 {
+        return Ok(CombinedApply {
+            prune: None,
+            transcripts: None,
+            failure: None,
+        });
     }
+    host_check?;
+    process::ensure_claude_not_running(
+        opts.force,
+        scan,
+        &running_claude_live_state(env, drop.len(), transcript_removing),
+    )?;
 
-    let prune = apply_project_drop(env, &mut config, &drop)?;
+    let prune = reload_and_prune(env, opts, transcript_removing > 0)?;
     if transcript_removing == 0 {
         return Ok(CombinedApply {
             prune,
@@ -573,18 +585,12 @@ fn ensure_transcript_wrong_host_gate(opts: &Options, report: &transcripts::Repor
     Ok(())
 }
 
-fn ensure_claude_not_running(env: &Env, opts: &Options, live_state: String) -> Result<()> {
-    process::ensure_claude_not_running(
-        opts.force,
-        || {
-            if fixture_assumes_no_claude_process(env) {
-                ClaudeActivity::NotRunning
-            } else {
-                process::claude_activity()
-            }
-        },
-        &live_state,
-    )
+fn claude_activity(env: &Env) -> ClaudeActivity {
+    if fixture_assumes_no_claude_process(env) {
+        ClaudeActivity::NotRunning
+    } else {
+        process::claude_activity()
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -616,31 +622,41 @@ fn preview_pruned(config: &ClaudeJson, orphans: &[orphans::Orphan]) -> Result<St
     claude_json::render(&new_data)
 }
 
-/// Re-read the config immediately before writing — so a concurrent Claude Code
-/// rewrite of unrelated keys survives — and re-check existence so a directory
-/// re-created since detection is not pruned. Backs up, then writes atomically.
-/// Returns (backup path, entries removed, bytes after), or None when the
-/// re-check leaves nothing to remove and the file is left untouched.
 fn apply_prune(env: &Env, opts: &Options) -> Result<ProjectApplyResult> {
-    let mut config = ClaudeJson::load(&env.claude_json)?;
-    let drop = checked_project_drop(&config, opts, false)?;
-    ensure_claude_not_running(
-        env,
-        opts,
-        format!(
-            "Claude Code rewrites {} live and may overwrite our changes",
-            env.claude_json.display()
-        ),
-    )?;
-
-    apply_project_drop(env, &mut config, &drop)
+    apply_prune_with(env, opts, || claude_activity(env))
 }
 
-fn apply_project_drop(
+fn apply_prune_with(
     env: &Env,
-    config: &mut ClaudeJson,
-    drop: &BTreeSet<String>,
+    opts: &Options,
+    scan: impl FnOnce() -> ClaudeActivity,
 ) -> Result<ProjectApplyResult> {
+    let config = ClaudeJson::load(&env.claude_json)?;
+    let drop = checked_project_drop(&config, opts, false)?;
+    if drop.is_empty() {
+        return Ok(None);
+    }
+    process::ensure_claude_not_running(
+        opts.force,
+        scan,
+        &running_claude_live_state(env, drop.len(), 0),
+    )?;
+    reload_and_prune(env, opts, false)
+}
+
+/// Remove the dead entries from the config as it is now. This loads again
+/// after the running-Claude gate, because a session can save the file and exit
+/// while the gate looks for it. It also re-checks existence, so a directory
+/// re-created since detection is not pruned.
+/// Returns (backup path, entries removed, bytes after), or None when the
+/// re-check leaves nothing to remove and the file is left untouched.
+fn reload_and_prune(
+    env: &Env,
+    opts: &Options,
+    removing_transcripts: bool,
+) -> Result<ProjectApplyResult> {
+    let mut config = ClaudeJson::load(&env.claude_json)?;
+    let drop = checked_project_drop(&config, opts, removing_transcripts)?;
     let removed = match config.projects_mut() {
         Some(map) => {
             let before = map.len();
@@ -654,10 +670,8 @@ fn apply_project_drop(
         // identical file (and leaving a backup behind) serves nobody.
         return Ok(None);
     }
-    let new_raw = claude_json::render(&config.data)?;
-    let backup_path = backup::timestamped_copy(&env.claude_json)?;
-    claude_json::write_atomic(&env.claude_json, &new_raw)?;
-    Ok(Some((backup_path, removed, new_raw.len())))
+    let (backup_path, written) = config.save(&env.claude_json)?;
+    Ok(Some((backup_path, removed, written)))
 }
 
 #[cfg(test)]
@@ -727,5 +741,46 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".bak-"))
             .count();
         assert_eq!(backups, 0, "no backup for a no-op");
+    }
+
+    #[test]
+    fn a_save_during_the_process_scan_survives_the_prune() {
+        type Apply = fn(&Env, &Options, &dyn Fn() -> ClaudeActivity) -> ProjectApplyResult;
+        let applies: [(bool, Apply); 2] = [
+            (false, |env, opts, scan| {
+                apply_prune_with(env, opts, scan).unwrap()
+            }),
+            (true, |env, opts, scan| {
+                apply_prune_and_transcripts_with(env, opts, scan)
+                    .unwrap()
+                    .prune
+            }),
+        ];
+        for (transcripts, apply) in applies {
+            let home = tempfile::tempdir().unwrap();
+            let config_path = home.path().join(".claude.json");
+            let env = Env::new(Some(config_path.clone()), Some(home.path().join(".claude")));
+            let opts = Options {
+                apply: true,
+                transcripts,
+                worktrees_only: false,
+                force: false,
+                json: true,
+            };
+            std::fs::write(&config_path, r#"{"projects":{"/no/such/dir":{}}}"#).unwrap();
+            let saved = r#"{"projects":{"/no/such/dir":{}},"saved":"on exit"}"#;
+
+            let applied = apply(&env, &opts, &|| {
+                std::fs::write(&config_path, saved).unwrap();
+                ClaudeActivity::NotRunning
+            });
+
+            let (backup, removed, _) = applied.unwrap();
+            assert_eq!(removed, 1);
+            assert_eq!(std::fs::read_to_string(backup).unwrap(), saved);
+            let after: Value =
+                serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+            assert_eq!(after, json!({ "projects": {}, "saved": "on exit" }));
+        }
     }
 }

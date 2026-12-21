@@ -10,7 +10,6 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
 
-use crate::backup;
 use crate::claude_json::{self, ClaudeJson};
 use crate::git;
 use crate::orphans;
@@ -300,9 +299,7 @@ fn apply_fixes_with(
     if removed == 0 {
         return Ok(false);
     }
-    let new_raw = claude_json::render(&config.data)?;
-    let backup_path = backup::timestamped_copy(&env.claude_json)?;
-    claude_json::write_atomic(&env.claude_json, &new_raw)?;
+    let (backup_path, _) = config.save(&env.claude_json)?;
     if !opts.json {
         println!("pruned {removed} orphaned project entries.");
         println!(
@@ -1717,6 +1714,36 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
         }
         assert!(apply_fixes_with(&env, &findings, &opts, || ClaudeActivity::NotRunning).unwrap());
+    }
+
+    #[test]
+    fn a_save_during_the_process_scan_survives_the_fix() {
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join(".claude.json");
+        std::fs::write(&config_path, r#"{"projects":{"/no/such/dir":{}}}"#).unwrap();
+        let env = Env::new(Some(config_path.clone()), Some(home.path().join(".claude")));
+        let opts = Options {
+            path: home.path().to_path_buf(),
+            fix: true,
+            force: false,
+            show_secrets: false,
+            json: true,
+        };
+        let findings = vec![orphaned_project_finding(&config_path, "/no/such/dir")];
+
+        let fixed = apply_fixes_with(&env, &findings, &opts, || {
+            let saved = r#"{"projects":{"/no/such/dir":{}},"saved":"on exit"}"#;
+            std::fs::write(&config_path, saved).unwrap();
+            ClaudeActivity::NotRunning
+        });
+
+        assert!(fixed.unwrap());
+        let after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({ "projects": {}, "saved": "on exit" })
+        );
     }
 
     #[test]

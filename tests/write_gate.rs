@@ -19,6 +19,44 @@ fn prunable_fixture() -> (Fixture, std::path::PathBuf) {
     (fx, transcript)
 }
 
+/// Compared as text, because parsing the result with the same library could
+/// hide the difference.
+#[test]
+fn a_rewrite_keeps_unrelated_decimals() {
+    let decimals = [
+        "9.802276884360401",
+        "9.468657143000001",
+        "9.230818300000001",
+        "0.1",
+        "1.0",
+    ];
+    for args in APPLY_COMMANDS {
+        let (fx, _) = prunable_fixture();
+        let raw = std::fs::read_to_string(&fx.config).unwrap();
+        let costs = decimals.join(",");
+        std::fs::write(
+            &fx.config,
+            raw.replacen('{', &format!("{{\"costs\":[{costs}],"), 1),
+        )
+        .unwrap();
+
+        fx.cmd()
+            .args(args)
+            .arg("--force")
+            .current_dir(fx.root.path())
+            .assert()
+            .success();
+
+        assert!(fx.read_config()["projects"].get("/no/such/dir").is_none());
+        let after = std::fs::read_to_string(&fx.config).unwrap();
+        let after: String = after.split_whitespace().collect();
+        assert!(
+            after.contains(&format!("\"costs\":[{costs}]")),
+            "{args:?}: {after}"
+        );
+    }
+}
+
 /// Holds this test binary's copy open while `versioned_claude_blocks_every_write`
 /// uses it as a stand-in process.
 #[test]

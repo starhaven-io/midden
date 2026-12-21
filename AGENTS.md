@@ -23,7 +23,7 @@ Global flags: `--json` (machine output; disables color), `--color auto|always|ne
 
 ### Gotchas
 
-- `~/.claude.json` is the central, live file Claude Code rewrites constantly — the highest-stakes thing midden touches. All mutations go through write gates → backup → atomic write.
+- `~/.claude.json` is the central, live file Claude Code rewrites constantly — the highest-stakes thing midden touches. All mutations go through write gates → load → backup → unchanged check → atomic write.
 - Orphan detection is existence-only (`fs::metadata`): only `NotFound` / `NotADirectory` (or an existing non-directory) count as provably absent — any other stat failure (permission denied, I/O error, dead mount) means "can't tell" and the entry is kept. A missing volume directory under a volume root (`/Volumes`, `/mnt`, `/media`, …) also stats as `NotFound` but means "not mounted", so `orphans::unmounted_volume` is consulted before `provably_absent` counts a path as dead. It walks the path the way the kernel resolves it, through symlinks and `..`, and stops at the first missing component, so an alias of a project on an unplugged disk is kept too while a path that is missing before any volume root is dead. "Not visible on this host" ≠ "dead", which is why the mass-deletion gate also exists; entries kept for an unmounted volume still count as missing there.
 - `git.rs` shells out; treat `None` as "can't tell" (not a repo / no git), never as "false".
 - Integration tests isolate `HOME`, `XDG_CONFIG_HOME`, and `GIT_CONFIG_NOSYSTEM` so a developer's global gitignore can't sway doctor's git checks — preserve that in `tests/common/mod.rs`.
@@ -48,7 +48,7 @@ Never drop the `#<fleet-release>` tag or point the reference at a branch: an unp
 - `show.rs` — show command. `resolve_settings` is the single source of truth for settings precedence + provenance.
 - `orphans.rs` — orphan detection and the mass-deletion heuristic and gate (`looks_like_wrong_host`, `ensure_not_wrong_host`), shared by `prune --apply` and `doctor --fix`.
 - `transcripts.rs` — transcript cwd derivation and artifact cleanup under `~/.claude/projects/`; deletes only `*.jsonl` and UUID session dirs, never `memory/`.
-- `claude_json.rs` — read/render `~/.claude.json` (order-preserving) and `write_atomic`.
+- `claude_json.rs` — read/render `~/.claude.json` (preserving key order and decimal values) and `ClaudeJson::save`, the only way to write it.
 - `paths.rs` — user/project/managed path helpers and JSON path presentation. Managed system paths are deliberately not overridable; discovery is tested with local unit fixtures.
 - `backup.rs` — timestamped sibling copy taken before any write.
 - `process.rs` — the running-`claude` write gate shared by `prune --apply` and `doctor --fix`, and the process detection behind it.
@@ -75,10 +75,10 @@ CLAUDE.md does **not** follow settings precedence. Applicable files within the p
 - **Read-only by default.** Mutation requires an explicit flag (`--apply` / `--fix`).
 - **Backup before every write.** `backup::timestamped_copy` writes a `.bak-YYYYMMDD-HHMMSS` sibling (suffix-bumped on a same-second collision) before any mutation.
 - **Transcript deletion is the backup exception.** `prune --transcripts --apply` deletes append-only `*.jsonl` logs and UUID session artifact dirs without making `.bak` copies, because backing up hundreds of MB defeats GC. It never deletes `memory/` and still uses dry-run, running-`claude`, and mass-deletion gates.
-- **Atomic writes.** `claude_json::write_atomic` streams to a temp sibling, fsyncs, then renames over the target — never an in-place truncating write of `~/.claude.json`. The temp mirrors the target's file mode (owner-only `0600` for new files) so a rewrite never broadens permissions on a credential-bearing file; backups are clamped to `0600` likewise.
+- **Atomic writes.** `ClaudeJson::save` streams to a temp sibling, fsyncs, re-reads the target, then renames over it — never an in-place truncating write of `~/.claude.json`. The temp mirrors the target's file mode (owner-only `0600` for new files) so a rewrite never broadens permissions on a credential-bearing file; backups are clamped to `0600` likewise.
 - **Running-`claude` gate.** Refuses to write while a `claude` process runs (Claude Code rewrites the file live), or when the process list is incomplete, as in a sandbox, and so cannot rule one out. `--force` overrides.
 - **Mass-deletion gate.** `prune --apply` and `doctor --fix` refuse to prune when ≥90% of a non-trivial `projects` map resolves missing (entries kept for an unmounted volume included) — that usually means the wrong host or an unmounted volume, not real orphans. `--force` overrides.
-- **Conservative deletion.** Removes only entries whose directory is provably absent; never guesses from value contents. Apply re-reads and re-derives immediately before writing, narrowing the race with concurrent writers. An edit made after that read can still be overwritten.
+- **Conservative deletion.** Removes only entries whose directory is provably absent; never guesses from value contents. Apply loads and re-derives after the running-`claude` gate, and `ClaudeJson::save` refuses if the file changed since that load, `--force` included. This narrows the race with concurrent writers but does not close it: a save that lands between the last check and the rename is overwritten.
 - **Mask secrets by default.** Sensitive-named keys (`token`, `secret`, `password`, `apikey`, `auth`, `credential`, …) have their string values masked — including strings nested in arrays/objects under such a key. `--show-secrets` opts out.
 - `doctor`'s `Error`-severity secret findings (`secret-in-committed-settings`, `secret-in-committed-mcp`, `secret-in-malformed-config`) are suppressed for git-ignored files.
 - **`--json` on every command** for CI/scripting.
