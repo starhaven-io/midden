@@ -15,7 +15,8 @@ Reports in these areas are especially valuable:
 - secret-masking bypasses (`--show-secrets` is the only sanctioned unmasking
   path in terminal or JSON output);
 - `~/.claude.json` writes that escape the backup + atomic-write +
-  running-writer gate discipline, or that broaden file permissions;
+  running-writer gate + changed-file check discipline, or that broaden file
+  permissions;
 - transcript deletions that escape anchored directory handles, remove durable
   `memory/`, or ignore a changed file identity or newly live project path;
 - parser abuse through adversarial transcript, memory, or instruction content

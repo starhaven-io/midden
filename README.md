@@ -55,6 +55,8 @@ cargo install --git https://github.com/starhaven-io/midden
 
 All commands default to safe modes: dry-run for prune, read-only for show and memory inventory, and report-only for doctor. Rewriting `~/.claude.json` always requires an explicit flag, creates an owner-only timestamped backup first, and replaces the file atomically while preserving its file mode. A symlinked config is refused explicitly; pass `--config` with its resolved target when mutation is intended. Transcript cleanup is the documented backup exception because duplicating append-only logs would defeat garbage collection. Use `--json` for machine-readable output.
 
+midden checks that Claude Code is not running before it reads the config it will write. Just before replacing the file, it reads it again and stops if anything changed, even with `--force`. This makes losing another program's save unlikely, not impossible: a save that lands between that last check and the replacement is still overwritten. Quit Claude Code before applying changes.
+
 ```bash
 # Compare Codex and Claude memory sources for this repo
 midden memory show
