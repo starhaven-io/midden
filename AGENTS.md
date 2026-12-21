@@ -51,7 +51,7 @@ Never drop the `#<fleet-release>` tag or point the reference at a branch: an unp
 - `claude_json.rs` — read/render `~/.claude.json` (order-preserving) and `write_atomic`.
 - `paths.rs` — user/project/managed path helpers and JSON path presentation. Managed system paths are deliberately not overridable; discovery is tested with local unit fixtures.
 - `backup.rs` — timestamped sibling copy taken before any write.
-- `process.rs` — detect a running `claude` process for the write gate.
+- `process.rs` — the running-`claude` write gate shared by `prune --apply` and `doctor --fix`, and the process detection behind it.
 - `secrets.rs` — sensitive-key detection (`key_looks_sensitive`) and masking (`mask`, `mask_value`).
 - `git.rs` — tracked/ignored checks and repository/common-directory identities via Git; unresolved queries return `None`.
 - `memory/` — provider-neutral inventory and provider-specific discovery.
@@ -76,7 +76,7 @@ CLAUDE.md does **not** follow settings precedence. Applicable files within the p
 - **Backup before every write.** `backup::timestamped_copy` writes a `.bak-YYYYMMDD-HHMMSS` sibling (suffix-bumped on a same-second collision) before any mutation.
 - **Transcript deletion is the backup exception.** `prune --transcripts --apply` deletes append-only `*.jsonl` logs and UUID session artifact dirs without making `.bak` copies, because backing up hundreds of MB defeats GC. It never deletes `memory/` and still uses dry-run, running-`claude`, and mass-deletion gates.
 - **Atomic writes.** `claude_json::write_atomic` streams to a temp sibling, fsyncs, then renames over the target — never an in-place truncating write of `~/.claude.json`. The temp mirrors the target's file mode (owner-only `0600` for new files) so a rewrite never broadens permissions on a credential-bearing file; backups are clamped to `0600` likewise.
-- **Running-`claude` gate.** Refuses to write while a `claude` process runs (Claude Code rewrites the file live). `--force` overrides.
+- **Running-`claude` gate.** Refuses to write while a `claude` process runs (Claude Code rewrites the file live), or when the process list is incomplete, as in a sandbox, and so cannot rule one out. `--force` overrides.
 - **Mass-deletion gate.** `prune --apply` and `doctor --fix` refuse to prune when ≥90% of a non-trivial `projects` map resolves missing (entries kept for an unmounted volume included) — that usually means the wrong host or an unmounted volume, not real orphans. `--force` overrides.
 - **Conservative deletion.** Removes only entries whose directory is provably absent; never guesses from value contents. Apply re-reads and re-derives immediately before writing, narrowing the race with concurrent writers. An edit made after that read can still be overwritten.
 - **Mask secrets by default.** Sensitive-named keys (`token`, `secret`, `password`, `apikey`, `auth`, `credential`, …) have their string values masked — including strings nested in arrays/objects under such a key. `--show-secrets` opts out.
