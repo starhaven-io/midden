@@ -10,7 +10,7 @@ use crate::claude_json::{self, ClaudeJson};
 use crate::orphans;
 use crate::output;
 use crate::paths::Env;
-use crate::process;
+use crate::process::{self, ClaudeActivity};
 use crate::secrets;
 use crate::terminal;
 use crate::transcripts;
@@ -574,25 +574,17 @@ fn ensure_transcript_wrong_host_gate(opts: &Options, report: &transcripts::Repor
 }
 
 fn ensure_claude_not_running(env: &Env, opts: &Options, live_state: String) -> Result<()> {
-    ensure_claude_not_running_state(
+    process::ensure_claude_not_running(
         opts.force,
-        || !fixture_assumes_no_claude_process(env) && process::claude_is_running(),
-        live_state,
+        || {
+            if fixture_assumes_no_claude_process(env) {
+                ClaudeActivity::NotRunning
+            } else {
+                process::claude_activity()
+            }
+        },
+        &live_state,
     )
-}
-
-fn ensure_claude_not_running_state(
-    force: bool,
-    running: impl FnOnce() -> bool,
-    live_state: String,
-) -> Result<()> {
-    if !force && running() {
-        bail!(
-            "a `claude` process is running — quit it first, or pass --force \
-             ({live_state})"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(debug_assertions)]
@@ -701,26 +693,6 @@ mod tests {
         assert_eq!(
             both,
             "Claude Code rewrites /tmp/test/.claude.json and may add transcripts under /tmp/test/.claude/projects live"
-        );
-    }
-
-    #[test]
-    fn running_claude_gate_blocks_unforced_writes() {
-        let error = ensure_claude_not_running_state(false, || true, "live state".into())
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            error,
-            "a `claude` process is running — quit it first, or pass --force (live state)"
-        );
-        assert!(ensure_claude_not_running_state(false, || false, String::new()).is_ok());
-        assert!(
-            ensure_claude_not_running_state(
-                true,
-                || panic!("must not scan when forced"),
-                String::new(),
-            )
-            .is_ok()
         );
     }
 

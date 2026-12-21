@@ -18,7 +18,7 @@ use crate::output;
 use crate::paths::{
     Env, LOCAL_SETTINGS, ProjectPaths, managed_mcp_path, managed_settings_files, serialize_path,
 };
-use crate::process;
+use crate::process::{self, ClaudeActivity};
 use crate::safe_io;
 use crate::secrets;
 use crate::show::Scope;
@@ -229,14 +229,14 @@ fn display_path(path: &Path, show_secrets: bool) -> String {
 /// Apply the auto-fixable findings. Returns whether the config was actually
 /// mutated (false when nothing is auto-fixable or the targets no longer exist).
 fn apply_fixes(env: &Env, findings: &[Finding], opts: &Options) -> Result<bool> {
-    apply_fixes_with(env, findings, opts, process::claude_is_running)
+    apply_fixes_with(env, findings, opts, process::claude_activity)
 }
 
 fn apply_fixes_with(
     env: &Env,
     findings: &[Finding],
     opts: &Options,
-    running: impl FnOnce() -> bool,
+    scan: impl FnOnce() -> ClaudeActivity,
 ) -> Result<bool> {
     let auto: Vec<&Finding> = findings.iter().filter(|f| f.auto_fixable).collect();
     if auto.is_empty() {
@@ -245,7 +245,14 @@ fn apply_fixes_with(
         }
         return Ok(false);
     }
-    ensure_claude_not_running(opts.force, running, &env.claude_json)?;
+    process::ensure_claude_not_running(
+        opts.force,
+        scan,
+        &format!(
+            "Claude Code rewrites {} live and may overwrite our changes",
+            env.claude_json.display()
+        ),
+    )?;
 
     let prune_targets: HashSet<&str> = auto
         .iter()
@@ -304,21 +311,6 @@ fn apply_fixes_with(
         );
     }
     Ok(true)
-}
-
-fn ensure_claude_not_running(
-    force: bool,
-    running: impl FnOnce() -> bool,
-    config: &Path,
-) -> Result<()> {
-    if !force && running() {
-        bail!(
-            "a `claude` process is running — quit it first, or pass --force \
-             (Claude Code rewrites {} live and may overwrite our changes)",
-            config.display()
-        );
-    }
-    Ok(())
 }
 
 // -- checks ------------------------------------------------------------------
@@ -1672,7 +1664,7 @@ mod tests {
 
         // Only 1 of 10 entries is removable, but all 10 resolve missing on
         // this host, which is the signal the gate exists for.
-        let error = apply_fixes_with(&env, &findings, &opts, || false)
+        let error = apply_fixes_with(&env, &findings, &opts, || ClaudeActivity::NotRunning)
             .unwrap_err()
             .to_string();
         assert!(
@@ -1684,7 +1676,7 @@ mod tests {
         assert_eq!(before, std::fs::read_to_string(&config_path).unwrap());
 
         opts.force = true;
-        assert!(apply_fixes_with(&env, &findings, &opts, || false).unwrap());
+        assert!(apply_fixes_with(&env, &findings, &opts, || ClaudeActivity::NotRunning).unwrap());
         let after: Value =
             serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         let after = after["projects"].as_object().unwrap();
@@ -1694,18 +1686,37 @@ mod tests {
 
     #[test]
     fn running_claude_gate_blocks_unforced_fixes() {
-        let config = Path::new("/tmp/test/.claude.json");
-        let error = ensure_claude_not_running(false, || true, config)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            error,
-            "a `claude` process is running — quit it first, or pass --force (Claude Code rewrites /tmp/test/.claude.json live and may overwrite our changes)"
-        );
-        assert!(ensure_claude_not_running(false, || false, config).is_ok());
-        assert!(
-            ensure_claude_not_running(true, || panic!("must not scan when forced"), config).is_ok()
-        );
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join(".claude.json");
+        let before = r#"{"projects":{"/no/such/dir":{}}}"#;
+        std::fs::write(&config_path, before).unwrap();
+        let env = Env::new(Some(config_path.clone()), Some(home.path().join(".claude")));
+        let opts = Options {
+            path: home.path().to_path_buf(),
+            fix: true,
+            force: false,
+            show_secrets: false,
+            json: true,
+        };
+        let mut findings = Vec::new();
+        let config = ClaudeJson::load(&config_path).unwrap();
+        check_orphaned_projects(&env, Some(&config), &mut findings);
+
+        for (activity, reason) in [
+            (ClaudeActivity::Running, "a `claude` process is running"),
+            (ClaudeActivity::Unknown, "cannot tell whether Claude Code"),
+        ] {
+            let error = apply_fixes_with(&env, &findings, &opts, || activity)
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with(reason), "{error}");
+            assert!(
+                error.contains(&config_path.display().to_string()),
+                "{error}"
+            );
+            assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
+        }
+        assert!(apply_fixes_with(&env, &findings, &opts, || ClaudeActivity::NotRunning).unwrap());
     }
 
     #[test]

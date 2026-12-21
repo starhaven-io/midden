@@ -116,6 +116,8 @@ impl Fixture {
     pub fn cmd_with_color(&self, color: &str) -> Command {
         let mut cmd = Command::cargo_bin("midden").expect("binary");
         cmd.env_remove("NO_COLOR")
+            // Set when an agent runs the tests; the write gate reads it.
+            .env_remove("CLAUDE_CODE_CHILD_SESSION")
             .env("CLICOLOR", "0")
             // Isolate git config (empty HOME, no system config) so a developer's
             // global gitignore — which often ignores .claude/settings.local.json

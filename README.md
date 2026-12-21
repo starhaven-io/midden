@@ -201,6 +201,8 @@ warn [orphaned-project] worktree directory no longer exists: /Users/me/Developer
 
 Run with `--fix` to apply auto-fixable findings. As with prune, this writes a timestamped backup first, refuses to write while a `claude` process is running, and refuses when nearly all entries resolve missing (override either with `--force`).
 
+midden also refuses when it cannot tell whether Claude Code is running. That is the usual result inside a sandbox, which hides other processes, and for commands Claude Code itself runs. Run midden from your own terminal instead. A session on another machine or outside midden's container cannot be detected, so quit Claude Code there before applying changes to state it shares.
+
 ### Prune
 
 Garbage-collect dead `projects` entries from `~/.claude.json` (dry-run by default):
@@ -271,7 +273,7 @@ midden does not have a config file — all behavior is controlled by CLI flags. 
 | `--json` | Emit machine-readable JSON instead of styled text |
 | `--color auto\|always\|never` | Control color output |
 | `--show-secrets` | Unmask secret-looking values in `show` / `doctor` output |
-| `--force` | Allow writes while a `claude` process is running, and override the mass-deletion guard |
+| `--force` | Allow writes while a `claude` process is running or cannot be ruled out, and override the mass-deletion guard |
 
 ## Exit codes
 
