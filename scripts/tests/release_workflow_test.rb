@@ -117,6 +117,35 @@ class ReleaseWorkflowTest < Minitest::Test
     refute_includes attest, "actions/checkout"
   end
 
+  def test_every_shipped_target_is_tested_before_release
+    jobs = YAML.safe_load(@source).fetch("jobs")
+    { "build-linux" => '"${TARGET}"', "build-macos" => "aarch64-apple-darwin" }.each do |name, target|
+      definition = jobs.fetch(name)
+      steps = definition.fetch("steps")
+      tests = steps.select { |step| step.fetch("run", "").include?("cargo test") }
+      assert_equal ["cargo test --locked --target #{target}"], tests.map { |step| step["run"] }, name
+      refute tests.first.key?("if"), name
+      refute tests.first.key?("continue-on-error"), name
+      upload = steps.index { |step| step.fetch("uses", "").start_with?("actions/upload-artifact@") }
+      assert_operator steps.index(tests.first), :>, upload, "#{name} must upload before test code runs"
+
+      assert_equal({ "contents" => "read" }, definition["permissions"], name)
+      refute definition.key?("environment"), name
+      refute definition.key?("continue-on-error"), name
+      refute_includes job(@source, name), "secrets."
+    end
+
+    needs = ->(name) { Array(jobs.fetch(name)["needs"]).flat_map { |dependency| [dependency, *needs.call(dependency)] }.uniq }
+    writers = jobs.select { |_name, definition| definition.fetch("permissions", {}).value?("write") || definition.key?("environment") }
+    # GitHub's generated-notes endpoint needs write access but publishes nothing.
+    writers.delete("generate-notes")
+    refute_empty writers
+    writers.each_key do |name|
+      builds = { "attest-linux" => %w[build-linux], "sign-macos" => %w[build-macos] }.fetch(name, %w[build-linux build-macos])
+      assert_empty builds - needs.call(name), "#{name} must wait for the tested builds"
+    end
+  end
+
   def test_shell_functions_are_defined_in_every_run_block_that_calls_them
     blocks = run_blocks(@source)
     definitions = blocks.map { |block| block.scan(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\(\)\s*\{/).flatten.to_set }
