@@ -73,6 +73,11 @@ impl Fixture {
         path
     }
 
+    /// Write a transcript where Claude Code stores sessions started in `cwd`.
+    pub fn write_project_transcript(&self, cwd: &str) -> PathBuf {
+        self.write_transcript(&project_slug(cwd), cwd)
+    }
+
     pub fn write_transcript_line(&self, slug: &str, name: &str, line: &str) -> PathBuf {
         let dir = self.transcript_project_dir(slug);
         let path = dir.join(name);
@@ -151,6 +156,11 @@ impl Fixture {
     pub fn backup_paths(&self) -> Vec<PathBuf> {
         list_backups(&self.config)
     }
+}
+
+/// Claude Code's `projects/` directory name for a working directory.
+pub fn project_slug(cwd: &str) -> String {
+    cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
 }
 
 pub fn list_backups(config: &Path) -> Vec<PathBuf> {

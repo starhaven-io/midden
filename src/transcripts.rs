@@ -21,6 +21,8 @@ const MAX_PROJECT_TRANSCRIPT_ENTRIES: usize = 4096;
 #[cfg(unix)]
 const QUARANTINE_ATTEMPTS: usize = 32;
 const VOLUME_NOT_MOUNTED: &str = "volume-not-mounted";
+/// Claude Code truncates longer directory names and appends a hash.
+const MAX_PROJECT_DIR_NAME: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirStatus {
@@ -360,10 +362,14 @@ fn inspect_dir(path: &Path) -> Result<DirReport> {
         report.derived_cwd = Some(cwd);
         return Ok(report);
     }
-    let status = if orphans::provably_absent(Path::new(&cwd)) {
+    let status = if !orphans::provably_absent(Path::new(&cwd)) {
+        DirStatus::Kept
+    } else if is_project_dir_for(path, &cwd) {
         DirStatus::Dead
     } else {
-        DirStatus::Kept
+        let mut report = skipped_with_storage(path, "unconfirmed-owner", storage_bytes);
+        report.derived_cwd = Some(cwd);
+        return Ok(report);
     };
 
     let (delete, bytes, memory_preserved, cleanup) = if status == DirStatus::Dead {
@@ -390,6 +396,25 @@ fn inspect_dir(path: &Path) -> Result<DirReport> {
         identity: fs::metadata(path).ok().map(FileIdentity::from_metadata),
         delete_artifacts: scan.delete,
     })
+}
+
+/// Whether Claude Code names `dir` for sessions working in `cwd`.
+///
+/// A session keeps its first `cwd` when `/cd`, leaving a worktree, or a manual
+/// copy moves its transcript, so a missing `cwd` does not show that the project
+/// now holding the transcript is gone. The name is lossy and never decoded.
+/// Names too long to be stored whole end in an undocumented hash, so their
+/// owner stays unconfirmed.
+fn is_project_dir_for(dir: &Path, cwd: &str) -> bool {
+    let expected: String = cwd
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect();
+    expected.len() <= MAX_PROJECT_DIR_NAME
+        && dir.file_name().and_then(|name| name.to_str()) == Some(&expected)
 }
 
 fn skipped(path: &Path, reason: &'static str) -> DirReport {
@@ -1177,6 +1202,48 @@ mod tests {
         assert_eq!(cwd_from_reader(Cursor::new(data)).unwrap(), None);
     }
 
+    fn project_slug(cwd: &Path) -> String {
+        cwd.to_str()
+            .unwrap()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+    }
+
+    #[test]
+    fn project_dir_names_follow_claude_codes_encoding() {
+        let owns = |name: &str, cwd: &str| is_project_dir_for(&Path::new("/p").join(name), cwd);
+
+        assert!(owns("-Users-me-my-app-v2-0", "/Users/me/my_app v2.0"));
+        assert!(owns(
+            "-Users-me-app--claude-worktrees-fix",
+            "/Users/me/app/.claude/worktrees/fix"
+        ));
+        assert!(owns("-Users-me-r-sum-", "/Users/me/r\u{e9}sum\u{e9}"));
+        assert!(!owns(
+            "-Users-me-app",
+            "/Users/me/app/.claude/worktrees/fix"
+        ));
+        assert!(!owns("-Users-me-new", "/Users/me/old"));
+        assert!(!owns("work", "/Users/me/app"));
+    }
+
+    #[test]
+    fn truncated_project_dir_names_do_not_confirm_an_owner() {
+        let whole = format!("/{}", "a".repeat(199));
+        let name = whole.replace('/', "-");
+        assert!(is_project_dir_for(Path::new(&name), &whole));
+
+        let longer = format!("{whole}/live");
+        assert!(!is_project_dir_for(Path::new(&name), &longer));
+        assert!(!is_project_dir_for(
+            Path::new(&format!("{name}-1a2b3c")),
+            &longer
+        ));
+        assert!(!is_project_dir_for(
+            Path::new(&longer.replace('/', "-")),
+            &longer
+        ));
+    }
+
     #[test]
     fn uuid_detection_accepts_canonical_and_plain_forms() {
         assert!(looks_like_uuid("123e4567-e89b-12d3-a456-426614174000"));
@@ -1204,9 +1271,9 @@ mod tests {
     fn dead_transcript_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let claude_home = root.path().join("claude");
-        let project = claude_home.join("projects/project-slug");
-        let session = project.join("session.jsonl");
         let missing = root.path().join("missing-project");
+        let project = claude_home.join("projects").join(project_slug(&missing));
+        let session = project.join("session.jsonl");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             &session,
@@ -1261,10 +1328,10 @@ mod tests {
     fn a_failed_directory_keeps_the_progress_already_made() {
         let root = tempfile::tempdir().unwrap();
         let claude_home = root.path().join("claude");
-        let missing = root.path().join("missing-project");
         let mut sessions = Vec::new();
-        for slug in ["a-dead", "b-dead"] {
-            let project = claude_home.join("projects").join(slug);
+        for name in ["a-missing", "b-missing"] {
+            let missing = root.path().join(name);
+            let project = claude_home.join("projects").join(project_slug(&missing));
             std::fs::create_dir_all(&project).unwrap();
             let session = project.join("session.jsonl");
             std::fs::write(
@@ -1313,9 +1380,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let claude_home = root.path().join("claude");
         let real_projects = root.path().join("state/projects");
-        let project = real_projects.join("project-slug");
-        let session = project.join("session.jsonl");
         let missing = root.path().join("missing-project");
+        let project = real_projects.join(project_slug(&missing));
+        let session = project.join("session.jsonl");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&claude_home).unwrap();
         std::fs::write(
@@ -1338,9 +1405,11 @@ mod tests {
     fn transcripts_on_an_unmounted_volume_are_skipped() {
         let root = tempfile::tempdir().unwrap();
         let claude_home = root.path().join("claude");
-        let project = claude_home.join("projects/volume-slug");
-        std::fs::create_dir_all(&project).unwrap();
         let cwd = format!("/Volumes/midden-missing-{}/project", std::process::id());
+        let project = claude_home
+            .join("projects")
+            .join(project_slug(Path::new(&cwd)));
+        std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("session.jsonl"),
             format!("{{\"cwd\":{cwd:?}}}\n"),

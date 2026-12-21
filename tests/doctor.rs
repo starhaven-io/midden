@@ -1,6 +1,6 @@
 mod common;
 
-use common::Fixture;
+use common::{Fixture, project_slug};
 use predicates::str::contains;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -1083,7 +1083,7 @@ fn doctor_reports_orphaned_transcript_dirs() {
     let fx = Fixture::new();
     fx.write_config(json!({}), json!({}));
     let dead = fx.root.path().join("missing-transcript-project");
-    fx.write_transcript("dead-transcript-project", &dead.to_string_lossy());
+    fx.write_project_transcript(&dead.to_string_lossy());
 
     fx.cmd()
         .arg("doctor")
@@ -1095,11 +1095,34 @@ fn doctor_reports_orphaned_transcript_dirs() {
 }
 
 #[test]
+fn doctor_does_not_report_a_moved_transcript_as_orphaned() {
+    let fx = Fixture::new();
+    fx.write_config(json!({}), json!({}));
+    let live = fx.touch_dir("live-project");
+    let removed = fx
+        .root
+        .path()
+        .join("live-project/.claude/worktrees/removed");
+    fx.write_transcript(&project_slug(&live), &removed.to_string_lossy());
+
+    let out = fx.cmd().args(["--json", "doctor", &live]).output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        !v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == "orphaned-transcript"),
+        "{v}"
+    );
+}
+
+#[test]
 fn doctor_does_not_report_live_transcript_dirs_as_orphaned() {
     let fx = Fixture::new();
     fx.write_config(json!({}), json!({}));
     let live = fx.touch_dir("live-transcript-project");
-    fx.write_transcript("live-transcript-project", &live);
+    fx.write_project_transcript(&live);
 
     let out = fx
         .cmd()
@@ -1124,7 +1147,7 @@ fn doctor_reports_large_kept_transcript_history_with_scaled_units() {
     let fx = Fixture::new();
     fx.write_config(json!({}), json!({}));
     let live = fx.touch_dir("large-live-transcript-project");
-    let jsonl = fx.write_transcript("large-live-transcript-project", &live);
+    let jsonl = fx.write_project_transcript(&live);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&jsonl)

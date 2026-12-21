@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Fixture, standard_extras, standard_projects};
+use common::{Fixture, project_slug, standard_extras, standard_projects};
 use predicates::str::contains;
 use serde_json::{Value, json};
 
@@ -354,8 +354,9 @@ fn transcripts_dry_run_reports_dead_artifacts_and_deletes_nothing() {
     fx.write_config(json!({}), standard_extras());
     let dead_cwd = fx.root.path().join("missing-project");
     let dead_cwd = dead_cwd.to_string_lossy().into_owned();
-    let jsonl = fx.write_transcript("dead-project", &dead_cwd);
-    let artifact_dir = fx.session_artifact_dir("dead-project");
+    let slug = project_slug(&dead_cwd);
+    let jsonl = fx.write_project_transcript(&dead_cwd);
+    let artifact_dir = fx.session_artifact_dir(&slug);
 
     fx.cmd()
         .arg("prune")
@@ -363,7 +364,7 @@ fn transcripts_dry_run_reports_dead_artifacts_and_deletes_nothing() {
         .assert()
         .success()
         .stdout(contains("transcripts"))
-        .stdout(contains("dead-project"))
+        .stdout(contains(&slug))
         .stdout(contains("delete"))
         .stdout(contains("dry run"));
 
@@ -373,7 +374,7 @@ fn transcripts_dry_run_reports_dead_artifacts_and_deletes_nothing() {
         "dry run must not remove session artifact dirs"
     );
     assert!(
-        fx.claude_home.join("projects/dead-project").exists(),
+        fx.claude_home.join("projects").join(&slug).exists(),
         "dry run must keep the transcript project dir"
     );
 }
@@ -386,9 +387,10 @@ fn transcripts_apply_removes_dead_artifacts_and_keeps_live_dirs() {
     let dead_cwd = dead_cwd.to_string_lossy().into_owned();
     let live_cwd = fx.touch_dir("live-project");
 
-    let dead_jsonl = fx.write_transcript("dead-project", &dead_cwd);
-    let dead_artifact = fx.session_artifact_dir("dead-project");
-    let live_jsonl = fx.write_transcript("live-project", &live_cwd);
+    let dead_slug = project_slug(&dead_cwd);
+    let dead_jsonl = fx.write_project_transcript(&dead_cwd);
+    let dead_artifact = fx.session_artifact_dir(&dead_slug);
+    let live_jsonl = fx.write_project_transcript(&live_cwd);
 
     fx.cmd()
         .arg("prune")
@@ -402,12 +404,15 @@ fn transcripts_apply_removes_dead_artifacts_and_keeps_live_dirs() {
     assert!(!dead_jsonl.exists(), "dead transcript jsonl removed");
     assert!(!dead_artifact.exists(), "dead session artifact dir removed");
     assert!(
-        !fx.claude_home.join("projects/dead-project").exists(),
+        !fx.claude_home.join("projects").join(&dead_slug).exists(),
         "empty dead transcript project dir removed"
     );
     assert!(live_jsonl.exists(), "live transcript jsonl kept");
     assert!(
-        fx.claude_home.join("projects/live-project").exists(),
+        fx.claude_home
+            .join("projects")
+            .join(project_slug(&live_cwd))
+            .exists(),
         "live transcript project dir kept"
     );
     assert!(
@@ -423,8 +428,8 @@ fn transcripts_apply_preserves_memory_dir() {
     let dead_cwd = fx.root.path().join("missing-project");
     let dead_cwd = dead_cwd.to_string_lossy().into_owned();
 
-    let jsonl = fx.write_transcript("dead-with-memory", &dead_cwd);
-    let project_dir = fx.claude_home.join("projects/dead-with-memory");
+    let jsonl = fx.write_project_transcript(&dead_cwd);
+    let project_dir = fx.transcript_project_dir(&project_slug(&dead_cwd));
     let memory = project_dir.join("memory");
     std::fs::create_dir_all(&memory).unwrap();
     std::fs::write(memory.join("MEMORY.md"), "durable user data").unwrap();
@@ -450,8 +455,8 @@ fn transcripts_apply_reports_partial_clean_when_unknown_entries_remain() {
     let dead_cwd = fx.root.path().join("missing-project");
     let dead_cwd = dead_cwd.to_string_lossy().into_owned();
 
-    let jsonl = fx.write_transcript("dead-with-extra", &dead_cwd);
-    let project_dir = fx.claude_home.join("projects/dead-with-extra");
+    let jsonl = fx.write_project_transcript(&dead_cwd);
+    let project_dir = fx.transcript_project_dir(&project_slug(&dead_cwd));
     std::fs::write(project_dir.join("notes.txt"), "not ours").unwrap();
 
     fx.cmd()
@@ -506,6 +511,58 @@ fn transcripts_disagreement_is_skipped() {
 
     assert!(first.exists(), "disagreed transcript kept");
     assert!(second.exists(), "disagreed transcript kept");
+}
+
+#[test]
+fn transcripts_held_by_another_project_are_kept() {
+    let fx = Fixture::new();
+    fx.write_config(json!({}), standard_extras());
+    let path = |rel: &str| fx.root.path().join(rel).to_string_lossy().into_owned();
+
+    // Claude Code moves a transcript with its session and leaves the earlier
+    // entries as they were, so these start with a directory that is now gone.
+    let left_worktree = fx.touch_dir("left-worktree");
+    let removed_worktree = path("left-worktree/.claude/worktrees/removed");
+    let moved = fx.write_transcript_line(
+        &project_slug(&left_worktree),
+        "00000000-0000-4000-8000-000000000001.jsonl",
+        &format!(
+            "{}\n{}\n",
+            json!({ "cwd": removed_worktree }),
+            json!({ "cwd": left_worktree })
+        ),
+    );
+    let copied = fx.write_transcript(&project_slug(&fx.touch_dir("renamed")), &path("old-name"));
+    let custom = fx.write_transcript("custom-name", &path("missing-custom"));
+    let dead = fx.write_project_transcript(&path("missing-project"));
+
+    for extra in [&["--worktrees-only"][..], &[]] {
+        let out = fx
+            .cmd()
+            .args(["--json", "prune", "--transcripts", "--apply", "--force"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(moved.exists(), "a moved session's transcript is kept");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let dir = v["transcripts"]["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|dir| dir["derived_cwd"] == json!(removed_worktree))
+            .expect("the moved session is reported");
+        assert_eq!(dir["status"], "skipped");
+        assert_eq!(dir["reason"], "unconfirmed-owner");
+    }
+
+    assert!(copied.exists(), "a copied transcript is kept");
+    assert!(custom.exists(), "a custom directory name is kept");
+    assert!(!dead.exists(), "a dead project's own transcript is removed");
 }
 
 #[test]
@@ -579,7 +636,7 @@ fn transcripts_stat_failure_is_kept() {
     let locked = fx.root.path().join("locked");
     std::fs::create_dir(&locked).unwrap();
     let uncertain = locked.join("missing");
-    let jsonl = fx.write_transcript("uncertain", &uncertain.to_string_lossy());
+    let jsonl = fx.write_project_transcript(&uncertain.to_string_lossy());
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
 
     let result = fx
@@ -604,11 +661,13 @@ fn transcripts_mass_deletion_gate_trips_and_force_overrides() {
     let fx = Fixture::new();
     fx.write_config(json!({}), standard_extras());
     let live = fx.touch_dir("live-project");
-    fx.write_transcript("live-project", &live);
-    for i in 0..9 {
-        let dead = fx.root.path().join(format!("missing-{i}"));
-        fx.write_transcript(&format!("dead-{i}"), &dead.to_string_lossy());
-    }
+    let live_jsonl = fx.write_project_transcript(&live);
+    let dead: Vec<_> = (0..9)
+        .map(|i| {
+            let dead = fx.root.path().join(format!("missing-{i}"));
+            fx.write_project_transcript(&dead.to_string_lossy())
+        })
+        .collect();
 
     fx.cmd()
         .arg("prune")
@@ -618,7 +677,7 @@ fn transcripts_mass_deletion_gate_trips_and_force_overrides() {
         .failure()
         .stderr(contains("different machine"));
     assert!(
-        fx.claude_home.join("projects/dead-0").exists(),
+        dead.iter().all(|path| path.exists()),
         "gate must refuse before deleting"
     );
 
@@ -630,10 +689,10 @@ fn transcripts_mass_deletion_gate_trips_and_force_overrides() {
         .assert()
         .success();
     assert!(
-        !fx.claude_home.join("projects/dead-0").exists(),
+        dead.iter().all(|path| !path.exists()),
         "--force overrides transcript mass-deletion gate"
     );
-    assert!(fx.claude_home.join("projects/live-project").exists());
+    assert!(live_jsonl.exists());
 }
 
 #[test]
@@ -649,7 +708,7 @@ fn transcript_gate_refuses_before_config_prune_writes() {
 
     for i in 0..4 {
         let dead = fx.root.path().join(format!("missing-transcript-{i}"));
-        fx.write_transcript(&format!("dead-{i}"), &dead.to_string_lossy());
+        fx.write_project_transcript(&dead.to_string_lossy());
     }
     fx.transcript_project_dir("skipped-no-jsonl");
 
@@ -704,9 +763,10 @@ fn transcripts_apply_prunes_config_and_transcripts_together_without_force() {
         .to_string_lossy()
         .into_owned();
     let live_cwd = fx.touch_dir("live-transcript-project");
-    let dead_jsonl = fx.write_transcript("dead-transcript-project", &dead_cwd);
-    let dead_artifact = fx.session_artifact_dir("dead-transcript-project");
-    let live_jsonl = fx.write_transcript("live-transcript-project", &live_cwd);
+    let dead_slug = project_slug(&dead_cwd);
+    let dead_jsonl = fx.write_project_transcript(&dead_cwd);
+    let dead_artifact = fx.session_artifact_dir(&dead_slug);
+    let live_jsonl = fx.write_project_transcript(&live_cwd);
 
     let mut cmd = fx.cmd();
     cmd.env("MIDDEN_TEST_ASSUME_NO_CLAUDE_PROCESS", &fx.config)
@@ -737,15 +797,14 @@ fn transcripts_apply_prunes_config_and_transcripts_together_without_force() {
     assert!(!dead_jsonl.exists(), "dead transcript jsonl removed");
     assert!(!dead_artifact.exists(), "dead session artifact dir removed");
     assert!(
-        !fx.claude_home
-            .join("projects/dead-transcript-project")
-            .exists(),
+        !fx.claude_home.join("projects").join(&dead_slug).exists(),
         "empty dead transcript project dir removed"
     );
     assert!(live_jsonl.exists(), "live transcript jsonl kept");
     assert!(
         fx.claude_home
-            .join("projects/live-transcript-project")
+            .join("projects")
+            .join(project_slug(&live_cwd))
             .exists(),
         "live transcript project dir kept"
     );
@@ -760,8 +819,8 @@ fn inaccessible_transcript_dir_is_skipped_without_aborting() {
     fx.write_config(json!({}), standard_extras());
     let live = fx.touch_dir("live-project");
     let dead = fx.root.path().join("missing-project");
-    fx.write_transcript("live-project", &live);
-    fx.write_transcript("dead-project", &dead.to_string_lossy());
+    fx.write_project_transcript(&live);
+    fx.write_project_transcript(&dead.to_string_lossy());
 
     let locked = fx.transcript_project_dir("locked");
     std::fs::write(locked.join("note.txt"), "hidden").unwrap();
@@ -779,7 +838,7 @@ fn inaccessible_transcript_dir_is_skipped_without_aborting() {
     result
         .stdout(contains("locked"))
         .stdout(contains("skipped: inaccessible"))
-        .stdout(contains("dead-project"))
+        .stdout(contains("missing-project"))
         .stdout(contains("1 dead"))
         .stdout(contains("1 kept"));
 }
@@ -793,8 +852,8 @@ fn transcripts_worktrees_only_filters_by_derived_cwd() {
         .root
         .path()
         .join("repo/.claude/worktrees/witty-curie/checkout");
-    fx.write_transcript("normal-dead", &normal.to_string_lossy());
-    fx.write_transcript("worktree-dead", &worktree.to_string_lossy());
+    let normal_jsonl = fx.write_project_transcript(&normal.to_string_lossy());
+    let worktree_jsonl = fx.write_project_transcript(&worktree.to_string_lossy());
 
     fx.cmd()
         .arg("prune")
@@ -806,13 +865,10 @@ fn transcripts_worktrees_only_filters_by_derived_cwd() {
         .success();
 
     assert!(
-        fx.claude_home.join("projects/normal-dead").exists(),
+        normal_jsonl.exists(),
         "non-worktree derived cwd is filtered out"
     );
-    assert!(
-        !fx.claude_home.join("projects/worktree-dead").exists(),
-        "worktree derived cwd is pruned"
-    );
+    assert!(!worktree_jsonl.exists(), "worktree derived cwd is pruned");
 }
 
 #[test]
@@ -822,14 +878,14 @@ fn worktrees_only_prunes_dead_transcripts_on_a_healthy_host() {
     let live: Vec<_> = (0..10)
         .map(|i| {
             let name = format!("live-{i}");
-            fx.write_transcript(&name, &fx.touch_dir(&name))
+            fx.write_project_transcript(&fx.touch_dir(&name))
         })
         .collect();
     let dead: Vec<_> = (0..6)
         .map(|i| {
             let name = format!("dead-{i}");
             let cwd = fx.root.path().join(".claude/worktrees").join(&name);
-            fx.write_transcript(&name, cwd.to_str().unwrap())
+            fx.write_project_transcript(cwd.to_str().unwrap())
         })
         .collect();
 
@@ -849,13 +905,13 @@ fn worktrees_only_keeps_the_full_transcript_wrong_host_check() {
     let worktree = fx.root.path().join(".claude/worktrees/missing");
     let worktree = worktree.to_str().unwrap();
     fx.write_config(json!({ worktree: {} }), standard_extras());
-    let selected = fx.write_transcript("worktree", worktree);
+    let selected = fx.write_project_transcript(worktree);
     let volume = format!("/Volumes/midden-missing-{}/project", std::process::id());
-    let on_volume = fx.write_transcript("unmounted", &volume);
+    let on_volume = fx.write_project_transcript(&volume);
     let ordinary: Vec<_> = (0..8)
         .map(|i| {
             let name = format!("ordinary-{i}");
-            fx.write_transcript(&name, fx.root.path().join(&name).to_str().unwrap())
+            fx.write_project_transcript(fx.root.path().join(&name).to_str().unwrap())
         })
         .collect();
     let before = fx.read_config();
@@ -904,7 +960,7 @@ fn worktrees_only_checks_both_stores_before_either_is_modified() {
             let name = format!("missing-{i}");
             let missing = fx.root.path().join(&name);
             if selected_in_config {
-                transcripts.push(fx.write_transcript(&name, missing.to_str().unwrap()));
+                transcripts.push(fx.write_project_transcript(missing.to_str().unwrap()));
             } else {
                 projects.insert(missing.display().to_string(), json!({}));
             }
@@ -912,7 +968,7 @@ fn worktrees_only_checks_both_stores_before_either_is_modified() {
         if selected_in_config {
             projects.insert(worktree.display().to_string(), json!({}));
         } else {
-            transcripts.push(fx.write_transcript("worktree", worktree.to_str().unwrap()));
+            transcripts.push(fx.write_project_transcript(worktree.to_str().unwrap()));
         }
         fx.write_config(Value::Object(projects), standard_extras());
         let before = fx.read_config();
@@ -937,8 +993,8 @@ fn transcripts_worktrees_only_reports_unclassified_skips() {
         .root
         .path()
         .join("repo/.claude/worktrees/witty-curie/checkout");
-    fx.write_transcript("normal-dead", &normal.to_string_lossy());
-    fx.write_transcript("worktree-dead", &worktree.to_string_lossy());
+    fx.write_project_transcript(&normal.to_string_lossy());
+    fx.write_project_transcript(&worktree.to_string_lossy());
     fx.transcript_project_dir("no-jsonl");
 
     let out = fx
@@ -955,11 +1011,11 @@ fn transcripts_worktrees_only_reports_unclassified_skips() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
 
-    assert!(stdout.contains("worktree-dead"), "{stdout}");
+    assert!(stdout.contains("witty-curie-checkout"), "{stdout}");
     assert!(stdout.contains("no-jsonl"), "{stdout}");
     assert!(stdout.contains("skipped: no-jsonl"), "{stdout}");
     assert!(
-        !stdout.contains("normal-dead"),
+        !stdout.contains("missing-normal"),
         "resolvable non-worktree dirs stay filtered: {stdout}"
     );
 }
@@ -970,8 +1026,8 @@ fn transcripts_dry_run_lists_largest_kept_dirs_with_scaled_units() {
     fx.write_config(json!({}), standard_extras());
     let large = fx.touch_dir("large-live");
     let small = fx.touch_dir("small-live");
-    let large_jsonl = fx.write_transcript("large-live", &large);
-    fx.write_transcript("small-live", &small);
+    let large_jsonl = fx.write_project_transcript(&large);
+    fx.write_project_transcript(&small);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&large_jsonl)
@@ -996,8 +1052,8 @@ fn transcripts_json_output_includes_dir_statuses() {
     fx.write_config(json!({}), standard_extras());
     let live = fx.touch_dir("live-project");
     let dead = fx.root.path().join("missing-project");
-    fx.write_transcript("live-project", &live);
-    fx.write_transcript("dead-project", &dead.to_string_lossy());
+    fx.write_project_transcript(&live);
+    fx.write_project_transcript(&dead.to_string_lossy());
     fx.transcript_project_dir("no-jsonl");
 
     let out = fx
@@ -1092,8 +1148,9 @@ fn transcripts_apply_deletes_exactly_reported_set() {
     let fx = Fixture::new();
     fx.write_config(json!({}), standard_extras());
     let dead = fx.root.path().join("missing-project");
-    fx.write_transcript("dead-project", &dead.to_string_lossy());
-    fx.session_artifact_dir("dead-project");
+    let dead = dead.to_string_lossy();
+    fx.write_project_transcript(&dead);
+    fx.session_artifact_dir(&project_slug(&dead));
 
     let dry = fx
         .cmd()
@@ -1149,9 +1206,10 @@ fn transcripts_apply_deletes_exactly_reported_set() {
 fn mixed_known_and_unknown_transcript_metadata_is_preserved() {
     let fx = Fixture::new();
     fx.write_config(json!({}), standard_extras());
-    let known = fx.write_transcript("mixed", "/missing/project");
-    let unknown = fx.write_transcript_line("mixed", "unknown.jsonl", "{\"type\":\"summary\"}\n");
-    let artifacts = fx.session_artifact_dir("mixed");
+    let slug = project_slug("/missing/project");
+    let known = fx.write_project_transcript("/missing/project");
+    let unknown = fx.write_transcript_line(&slug, "unknown.jsonl", "{\"type\":\"summary\"}\n");
+    let artifacts = fx.session_artifact_dir(&slug);
     for apply in [false, true] {
         let mut command = fx.cmd();
         command.args(["--json", "prune", "--transcripts", "--force"]);
@@ -1180,11 +1238,13 @@ fn transcript_failure_still_reports_the_config_backup_and_progress() {
         json!({ &live: {}, "/config/orphan": {} }),
         standard_extras(),
     );
-    for slug in ["a-dead", "b-dead"] {
-        let cwd = fx.root.path().join(format!("missing-{slug}"));
-        fx.write_transcript(slug, &cwd.to_string_lossy());
-    }
-    let locked = fx.session_artifact_dir("b-dead").join("artifact.txt");
+    let [_, locked] = ["a-dead", "b-dead"].map(|name| {
+        let cwd = fx.root.path().join(name);
+        let cwd = cwd.to_string_lossy();
+        fx.write_project_transcript(&cwd);
+        fx.session_artifact_dir(&project_slug(&cwd))
+            .join("artifact.txt")
+    });
     let chflags = |flag: &str, path: &std::path::Path| {
         std::process::Command::new("chflags")
             .args(["-R", flag])
@@ -1232,7 +1292,7 @@ fn entries_on_unmounted_volumes_are_kept() {
         }),
         standard_extras(),
     );
-    let volume_jsonl = fx.write_transcript("volume-project", &on_volume);
+    let volume_jsonl = fx.write_project_transcript(&on_volume);
 
     fx.cmd()
         .arg("prune")
@@ -1305,8 +1365,8 @@ fn aliases_of_unmounted_volumes_are_kept() {
         }),
         standard_extras(),
     );
-    let alias_jsonl = fx.write_transcript("alias-project", &via_alias);
-    let dotdot_jsonl = fx.write_transcript("dotdot-project", &via_dotdot);
+    let alias_jsonl = fx.write_project_transcript(&via_alias);
+    let dotdot_jsonl = fx.write_project_transcript(&via_dotdot);
 
     fx.cmd()
         .arg("prune")
@@ -1381,17 +1441,17 @@ fn unmounted_transcripts_count_toward_the_transcript_gate() {
     fx.write_config(json!({}), standard_extras());
     let volume = format!("/Volumes/midden-missing-{}", std::process::id());
     let live = fx.touch_dir("live-project");
-    fx.write_transcript("live-project", &live);
+    fx.write_project_transcript(&live);
     let dead = fx
         .root
         .path()
         .join("missing")
         .to_string_lossy()
         .into_owned();
-    let dead_jsonl = fx.write_transcript("dead-project", &dead);
-    for i in 0..8 {
-        fx.write_transcript(&format!("volume-{i}"), &format!("{volume}/p{i}"));
-    }
+    let dead_jsonl = fx.write_project_transcript(&dead);
+    let on_volume: Vec<_> = (0..8)
+        .map(|i| fx.write_project_transcript(&format!("{volume}/p{i}")))
+        .collect();
 
     // 1 dead of 2 resolvable dirs would pass on its own; the 8 unmounted dirs
     // also resolve missing on this host.
@@ -1415,7 +1475,7 @@ fn unmounted_transcripts_count_toward_the_transcript_gate() {
         .success();
     assert!(!dead_jsonl.exists(), "--force removes the dead transcript");
     assert!(
-        fx.claude_home.join("projects/volume-0").exists(),
+        on_volume.iter().all(|path| path.exists()),
         "unmounted transcripts survive --force"
     );
 }
