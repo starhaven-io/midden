@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 /// Resolved user-scope paths for Claude Code and Codex.
 ///
-/// CLI flags override defaults; `CODEX_HOME` overrides the default Codex path.
+/// CLI flags override `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, which override the
+/// defaults.
 /// Tests construct this directly to point at isolated fixture directories.
 pub struct Env {
     pub claude_json: PathBuf,
@@ -23,29 +24,34 @@ impl Env {
         claude_home: Option<PathBuf>,
         codex_home: Option<PathBuf>,
     ) -> Result<Self> {
+        let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
         let env_codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-        let needs_home = config.is_none()
-            || claude_home.is_none()
-            || (codex_home.is_none() && env_codex_home.is_none());
-        let home = if needs_home {
-            Some(
-                std::env::home_dir()
-                    .ok_or_else(|| anyhow!("could not determine the user's home directory"))?,
-            )
-        } else {
-            None
+        let in_home = |name: &str| {
+            std::env::home_dir()
+                .map(|home| home.join(name))
+                .ok_or_else(|| anyhow!("could not determine the user's home directory"))
         };
         Ok(Self {
-            claude_json: config
-                .or_else(|| home.as_ref().map(|home| home.join(".claude.json")))
-                .expect("home was required for the default config path"),
-            claude_home: claude_home
-                .or_else(|| home.as_ref().map(|home| home.join(".claude")))
-                .expect("home was required for the default Claude path"),
-            codex_home: codex_home
-                .or(env_codex_home)
-                .or_else(|| home.as_ref().map(|home| home.join(".codex")))
-                .expect("home was required for the default Codex path"),
+            // Claude Code keeps this file beside `~/.claude` by default, but
+            // inside the directory CLAUDE_CONFIG_DIR names.
+            claude_json: match config.or_else(|| {
+                claude_config_dir
+                    .as_ref()
+                    .map(|dir| dir.join(".claude.json"))
+            }) {
+                Some(path) => path,
+                None => in_home(".claude.json")?,
+            },
+            claude_home: match claude_home.or(claude_config_dir) {
+                Some(path) => path,
+                None => in_home(".claude")?,
+            },
+            codex_home: match codex_home.or(env_codex_home) {
+                Some(path) => path,
+                None => in_home(".codex")?,
+            },
         })
     }
 

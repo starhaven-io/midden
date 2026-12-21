@@ -190,7 +190,7 @@ Hygiene + audit lint over the layered state, emitting structured `Finding`s:
 $ midden doctor
 warn [missing-credential-deny] no deny rule covers .env, secrets — Claude could read credentials here
   at /Users/me/.claude/settings.json:permissions.deny
-  fix: add e.g. "Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)" to permissions.deny in ~/.claude/settings.json to cover every project
+  fix: add e.g. "Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)" to permissions.deny in /Users/me/.claude/settings.json to cover every project
 
 warn [orphaned-project] worktree directory no longer exists: /Users/me/Developer/foo/.claude/worktrees/witty-curie (auto-fixable)
   at /Users/me/.claude.json:projects./Users/me/Developer/foo/.claude/worktrees/witty-curie
@@ -265,13 +265,17 @@ midden does not have a config file — all behavior is controlled by CLI flags. 
 
 | Flag | Purpose |
 |------|---------|
-| `--config <PATH>` | Override the path to `~/.claude.json` |
-| `--claude-home <PATH>` | Override the path to `~/.claude/` |
+| `--config <PATH>` | Override `$CLAUDE_CONFIG_DIR/.claude.json` / `~/.claude.json` |
+| `--claude-home <PATH>` | Override `$CLAUDE_CONFIG_DIR` / `~/.claude/` |
 | `--codex-home <PATH>` | Override `$CODEX_HOME` / `~/.codex/` |
 | `--json` | Emit machine-readable JSON instead of styled text |
 | `--color auto\|always\|never` | Control color output |
 | `--show-secrets` | Unmask secret-looking values in `show` / `doctor` output |
 | `--force` | Allow writes while a `claude` process is running, and override the mass-deletion guard |
+
+If you set [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) to run Claude Code with another profile, midden uses that directory and the `.claude.json` inside it. It reads the variable only from its own environment, not from the `env` block of a Claude Code settings file.
+
+`--config` and `--claude-home` each select only one of the two paths, so midden refuses a write that would reach a profile you did not name. With `--claude-home` alone, `prune --apply` and `doctor --fix` would rewrite another profile's `.claude.json`. With `--config` alone, `prune --transcripts --apply` would delete another profile's transcripts. Pass both flags for those commands. Dry runs and reports accept either flag.
 
 ## Exit codes
 

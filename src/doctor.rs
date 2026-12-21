@@ -1030,8 +1030,8 @@ fn recommend_deny_location(project: &ProjectPaths, env: &Env) -> (PathBuf, Strin
         r#"add e.g. "Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)" to permissions.deny"#;
     if user.is_file() {
         (
-            user,
-            format!("{example} in ~/.claude/settings.json to cover every project"),
+            user.clone(),
+            format!("{example} in {} to cover every project", user.display()),
         )
     } else if proj.is_file() {
         (proj.clone(), format!("{example} in {}", proj.display()))
@@ -1739,7 +1739,10 @@ mod tests {
             env.user_settings(),
             "should cite the user settings file"
         );
-        assert!(fix.contains("~/.claude/settings.json"), "fix: {fix}");
+        assert!(
+            fix.contains(&env.user_settings().display().to_string()),
+            "fix: {fix}"
+        );
     }
 
     #[test]

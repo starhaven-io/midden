@@ -52,11 +52,11 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
-    /// Path to `~/.claude.json` (default: $HOME/.claude.json)
+    /// Path to `~/.claude.json` (default: $CLAUDE_CONFIG_DIR/.claude.json or $HOME/.claude.json)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    /// Path to the Claude user-scope directory (default: $HOME/.claude)
+    /// Path to the Claude user-scope directory (default: $CLAUDE_CONFIG_DIR or $HOME/.claude)
     #[arg(long, global = true, value_name = "PATH")]
     claude_home: Option<PathBuf>,
 
@@ -72,7 +72,8 @@ struct Cli {
 enum Command {
     /// Garbage-collect dead `projects` entries from ~/.claude.json
     Prune {
-        /// Actually remove entries (default is a dry run)
+        /// Actually remove entries (default is a dry run). With --claude-home, also needs --config;
+        /// with --transcripts and --config, also needs --claude-home
         #[arg(long)]
         apply: bool,
 
@@ -94,7 +95,7 @@ enum Command {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Auto-resolve findings marked auto-fixable
+        /// Auto-resolve findings marked auto-fixable. With --claude-home, also needs --config
         #[arg(long)]
         fix: bool,
 
@@ -175,6 +176,39 @@ fn emit_error(error: &str, json: bool) {
     }
 }
 
+/// Refuse a write to a path that the one given path flag does not select.
+/// Reports may combine profiles, but a write must not change one the user
+/// did not name.
+fn ensure_writes_stay_in_one_profile(cli: &Cli, env: &paths::Env) -> anyhow::Result<()> {
+    let (rewrites_config, deletes_transcripts) = match cli.command {
+        Command::Prune {
+            apply, transcripts, ..
+        } => (apply, apply && transcripts),
+        Command::Doctor { fix, .. } => (fix, false),
+        _ => (false, false),
+    };
+    let (given, missing, change) = match (&cli.claude_home, &cli.config) {
+        (Some(_), None) if rewrites_config => (
+            "--claude-home",
+            "--config",
+            format!("rewrite {}", env.claude_json.display()),
+        ),
+        (None, Some(_)) if deletes_transcripts => (
+            "--config",
+            "--claude-home",
+            format!(
+                "delete transcripts under {}",
+                env.claude_home.join("projects").display()
+            ),
+        ),
+        _ => return Ok(()),
+    };
+    anyhow::bail!(
+        "without {missing}, this could {change}, which {given} does not select. \
+         To apply changes, pass both --claude-home and --config"
+    )
+}
+
 fn main() -> ExitCode {
     reset_sigpipe();
     let cli = Cli::parse();
@@ -194,6 +228,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+
+    if let Err(error) = ensure_writes_stay_in_one_profile(&cli, &env) {
+        emit_error(&error.to_string(), cli.json);
+        return ExitCode::from(2);
+    }
 
     let result = match cli.command {
         Command::Prune {

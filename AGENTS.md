@@ -19,7 +19,7 @@ midden is a Rust CLI for resolving, auditing, visualizing, and cleaning the cont
 - `doctor [PATH] [--fix] [--force] [--show-secrets]` — emit structured `Finding { id, severity, location, message, suggested_fix, auto_fixable }`. `--fix` applies the `auto_fixable` findings under the same write gates and backup + atomic-write discipline as prune (only `orphaned-project` is auto-fixable). See the README for the full check list.
 - `show [PATH] [--show-secrets]` — resolve every config surface for a directory with provenance: settings (with shadow/merge tags), every contributing `CLAUDE.md`, skills, commands, subagents, hooks, MCP servers (user/local/project/managed — local being the per-project `mcpServers` map inside `~/.claude.json`), worktrees.
 
-Global flags: `--json` (machine output; disables color), `--color auto|always|never`, `--config <PATH>` (override `~/.claude.json`), `--claude-home <PATH>` (override `~/.claude`), `--codex-home <PATH>` (override `$CODEX_HOME` / `~/.codex`). Path overrides support relocated state and isolated integration fixtures.
+Global flags: `--json` (machine output; disables color), `--color auto|always|never`, `--config <PATH>` (override `$CLAUDE_CONFIG_DIR/.claude.json` / `~/.claude.json`), `--claude-home <PATH>` (override `$CLAUDE_CONFIG_DIR` / `~/.claude`), `--codex-home <PATH>` (override `$CODEX_HOME` / `~/.codex`). Path overrides support relocated state and isolated integration fixtures. A write to the path that a lone `--config` or `--claude-home` does not select is refused (`ensure_writes_stay_in_one_profile` in `main.rs`); a new write path must be added there.
 
 ### Gotchas
 
