@@ -76,13 +76,22 @@ fn versioned_claude_blocks_every_write() {
     std::fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
     // The stand-in exits when its stdin closes, so a failed assertion cannot
     // leave it running.
-    let mut claude = std::process::Command::new(&binary)
+    let mut command = std::process::Command::new(&binary);
+    command
         .args(["--ignored", "--exact", "stand_in_process"])
         .env("MIDDEN_TEST_STAND_IN", "1")
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stdout(std::process::Stdio::null());
+    let mut claude = loop {
+        match command.spawn() {
+            // Linux will not run a file that is open for writing, and a process
+            // another test starts during the copy inherits it until it execs.
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => break result.unwrap(),
+        }
+    };
 
     let (fx, transcript) = prunable_fixture();
     let before = fx.read_config();
